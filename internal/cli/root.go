@@ -10,7 +10,7 @@ func NewCommand() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
-	cmd.PersistentFlags().StringVar(&configPath, "config", "", "Configuration file (default: ./config.yaml)")
+	cmd.PersistentFlags().StringVar(&configPath, "config", "", "Optional configuration file (default: ./config.yaml)")
 	cmd.AddCommand(newServeCommand(&configPath))
 	return cmd
 }

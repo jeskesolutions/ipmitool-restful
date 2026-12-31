@@ -88,7 +88,7 @@ func readConfigFile(v *viper.Viper, path string) error {
 	}
 
 	data, err := os.ReadFile(filename)
-	if path == "" && errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 

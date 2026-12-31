@@ -48,33 +48,66 @@ ipmitool:
 }
 
 func TestServeCommandLifecycle(t *testing.T) {
-	for _, enabled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("TLS=%t", enabled), func(t *testing.T) {
-			testServeCommandLifecycle(t, enabled)
-		})
+	for _, source := range []string{"file", "environment", "environment-explicit"} {
+		for _, enabled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/TLS=%t", source, enabled), func(t *testing.T) {
+				testServeCommandLifecycle(t, enabled, source)
+			})
+		}
 	}
 }
 
-func testServeCommandLifecycle(t *testing.T, tlsEnabled bool) {
+func testServeCommandLifecycle(t *testing.T, tlsEnabled bool, source string) {
+	t.Helper()
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "IPMI_API_") {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	t.Chdir(t.TempDir())
 	binary := filepath.Join(t.TempDir(), "ipmitool")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\nif [ \"$1\" = '-V' ]; then echo 'ipmitool version test'; else printf 'command completed'; fi\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 
 	cmd := NewCommand()
-	configPath := commandConfig(t, binary)
+	var configPath string
+	if source == "file" {
+		configPath = commandConfig(t, binary)
+	} else {
+		t.Setenv("IPMI_API_SERVER_ADDRESS", "127.0.0.1:0")
+		t.Setenv("IPMI_API_AUTH_TOKEN", "cli-test-token")
+		t.Setenv("IPMI_API_IPMITOOL_BINARY", binary)
+		t.Setenv("IPMI_API_SERVER_TLS_ENABLED", "false")
+		t.Setenv("IPMI_API_SERVER_ALLOWED_IPS", "")
+		if source == "environment-explicit" {
+			configPath = "config.yaml"
+		}
+	}
+
 	scheme := "http"
 	client := &http.Client{Timeout: 5 * time.Second}
 	if tlsEnabled {
 		settings, roots := testCertificate(t)
-		content, err := os.ReadFile(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
+		if source == "file" {
+			content, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-		content = append([]byte(fmt.Sprintf("server:\n  address: 127.0.0.1:0\n  tls:\n    enabled: true\n    cert_file: %q\n    key_file: %q\n", settings.CertFile, settings.KeyFile)), content[strings.Index(string(content), "auth:"):]...)
-		if err := os.WriteFile(configPath, content, 0600); err != nil {
-			t.Fatal(err)
+			content = append([]byte(fmt.Sprintf("server:\n  address: 127.0.0.1:0\n  tls:\n    enabled: true\n    cert_file: %q\n    key_file: %q\n", settings.CertFile, settings.KeyFile)), content[strings.Index(string(content), "auth:"):]...)
+			if err := os.WriteFile(configPath, content, 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			t.Setenv("IPMI_API_SERVER_TLS_ENABLED", "true")
+			t.Setenv("IPMI_API_SERVER_TLS_CERT_FILE", settings.CertFile)
+			t.Setenv("IPMI_API_SERVER_TLS_KEY_FILE", settings.KeyFile)
 		}
 
 		scheme = "https"
@@ -82,7 +115,12 @@ func testServeCommandLifecycle(t *testing.T, tlsEnabled bool) {
 	}
 
 	defer client.CloseIdleConnections()
-	cmd.SetArgs([]string{"serve", "--config", configPath})
+	args := []string{"serve"}
+	if configPath != "" {
+		args = append(args, "--config", configPath)
+	}
+
+	cmd.SetArgs(args)
 	started := make(startupWriter, 32)
 	cmd.SetErr(started)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -240,6 +278,16 @@ func TestLoadTLS(t *testing.T) {
 }
 
 func TestServeRejectsMissingConfiguredIPMITool(t *testing.T) {
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, "IPMI_API_") {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
 	cmd := NewCommand()
 	cmd.SetArgs([]string{"serve", "--config", commandConfig(t, filepath.Join(t.TempDir(), "missing-ipmitool"))})
 	cmd.SetErr(io.Discard)

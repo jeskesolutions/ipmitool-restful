@@ -11,24 +11,23 @@ See [BMC testing and WIP](BMC_TESTS.md) for hardware test status and planned fea
 
 ## Quick start
 
-Requires Go 1.26+ and network access to the BMCs.
+Requires Go 1.26+ and network access to the BMCs. Start with environment variables;
+no `config.yaml` is required:
 
 ```bash
-cp -n config.example.yaml config.yaml
-chmod 600 config.yaml
-openssl rand -hex 32
+export IPMI_API_AUTH_TOKEN="$(openssl rand -hex 32)"
+export IPMI_API_SERVER_ADDRESS="127.0.0.1:8080"
+go run . serve
 ```
 
-Set the generated value as `auth.token` in `config.yaml`, then start the API:
-
-```bash
-go run . serve --config config.yaml
-```
+The token is required; other settings have defaults. Optionally copy
+`config.example.yaml` to `config.yaml` or select another file with `--config`.
 
 For live reload, install Air, `goimports`, and `golangci-lint`, then run
 `"$(go env GOPATH)/bin/air" -c .air.toml`. Each rebuild formats, lints, builds,
-and starts `serve --config config.yaml`. Go files, module files, and local config
-changes trigger reloads; failed checks stop the API.
+and starts `serve --config config.yaml` using the exported environment even when
+the file is absent. Go files, module files, and local config changes trigger
+reloads; failed checks stop the API.
 
 Startup finds `ipmitool` in `PATH` or standard system directories and verifies it
 with `ipmitool -V`. If missing on Linux, it runs `apt update` and
@@ -37,6 +36,10 @@ Installation requires root or suitable sudo permissions and has a 5-minute limit
 A custom `ipmitool.binary` path must already exist.
 
 ## Configuration
+
+Missing configuration files, including paths passed with `--config`, are optional:
+environment values and defaults are used. Existing files are still validated;
+invalid or unreadable files stop startup. Environment variables override file values.
 
 [config.example.yaml](config.example.yaml) contains all settings:
 
@@ -246,26 +249,27 @@ Do not automatically retry operations that change BMC state.
 ### Docker
 
 The [Dockerfile](Dockerfile) includes ipmitool and runs as UID/GID `10001`.
-Prepare a configured copy of `config.yaml` readable by that group:
+Pass the exported token to start without a configuration mount:
 
 ```bash
+export IPMI_API_AUTH_TOKEN="$(openssl rand -hex 32)"
 docker build -t ipmitool-microservice .
-sudo install -d -m 0750 /etc/ipmitool-microservice/docker
-sudo install -m 0640 -o root -g 10001 config.yaml /etc/ipmitool-microservice/docker/config.yaml
 docker run --detach --name ipmitool-api \
   --publish 127.0.0.1:8080:8080 \
-  --mount type=bind,src=/etc/ipmitool-microservice/docker/config.yaml,dst=/etc/ipmitool-microservice/config.yaml,readonly \
+  --env IPMI_API_AUTH_TOKEN \
   ipmitool-microservice
 docker logs --follow ipmitool-api
 ```
 
-The image listens on `0.0.0.0:8080` inside the container. If TLS is enabled, mount
-the certificate/key read-only at their configured paths, readable by UID/GID
-10001. Mount `/var/lib/ipmitool-microservice` for persistent native command files.
+The image listens on `0.0.0.0:8080` inside the container. An optional configuration
+can be mounted read-only at `/etc/ipmitool-microservice/config.yaml`, readable by
+UID/GID `10001`. If TLS is enabled, mount the certificate/key read-only at their
+configured paths with the same permissions. Mount `/var/lib/ipmitool-microservice`
+for persistent native command files.
 
 ### Systemd
 
-Preinstall ipmitool, then install the binary, configuration, and
+Preinstall ipmitool, then install the binary and
 [service unit](deploy/ipmitool-microservice.service):
 
 ```bash
@@ -275,15 +279,28 @@ id -u ipmitool-api >/dev/null 2>&1 || \
   sudo useradd --system --user-group --no-create-home \
     --home-dir /var/lib/ipmitool-microservice --shell /usr/sbin/nologin ipmitool-api
 sudo install -m 0755 ipmitool-microservice /usr/local/bin/ipmitool-microservice
-sudo install -d -m 0750 -o root -g ipmitool-api /etc/ipmitool-microservice
-sudo install -m 0640 -o root -g ipmitool-api config.yaml /etc/ipmitool-microservice/config.yaml
 sudo install -m 0644 deploy/ipmitool-microservice.service /etc/systemd/system/
 sudo systemctl daemon-reload
+sudo systemctl edit ipmitool-microservice
+```
+
+Set the service environment in the editor, using your generated token:
+
+```ini
+[Service]
+Environment="IPMI_API_AUTH_TOKEN=YOUR_GENERATED_TOKEN"
+Environment="IPMI_API_SERVER_ADDRESS=127.0.0.1:8080"
+```
+
+Then start the service:
+
+```bash
 sudo systemctl enable --now ipmitool-microservice
 ```
 
-The unit runs as `ipmitool-api`, writes state under `/var/lib/ipmitool-microservice`,
-and prevents privilege elevation, including automatic apt installation. TLS files
+The unit also reads `/etc/ipmitool-microservice/config.yaml` if present. It runs
+as `ipmitool-api`, writes state under `/var/lib/ipmitool-microservice`, and prevents
+privilege elevation, including automatic apt installation. TLS files
 must be readable by the service user. Use `journalctl -u ipmitool-microservice -f`
 for logs and restart the service after configuration changes.
 

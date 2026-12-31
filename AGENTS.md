@@ -79,7 +79,7 @@ go build ./...
 
 - Configuration defaults and limits live in `internal/config`; the tracked template is `config.example.yaml`. The local `config.yaml`, environment files, keys, build output, and IDE artifacts are ignored. Never include real credentials in tracked files or Docker build context.
 - Environment overrides use `IPMI_API_` plus the uppercase field path with dots replaced by underscores. Explicitly empty values override file values. TLS enablement accepts exactly `true`/`false`; the allowlist environment value is comma-separated. The Go service does not load `.env` automatically.
-- Preserve strict configuration types, unknown-field rejection, and null rejection before Viper applies defaults or coerces values. A missing implicit `config.yaml` is allowed with valid environment settings; an explicit `--config` path must exist.
+- Preserve strict configuration types, unknown-field rejection, and null rejection before Viper applies defaults or coerces values. Configuration files are optional, including explicit `--config` paths: missing files use environment settings and defaults, with a valid auth token still required. Existing files with read, syntax, or validation errors must still fail startup.
 - Startup order is configuration validation, optional TLS certificate/key loading, executable discovery/installation, `ipmitool -V`, then the listener. A startup failure must prevent serving requests. TLS requires a matching readable PEM pair and TLS 1.2+; disabled TLS must not read certificate files.
 - Health returns the cached executable version and service status; it does not probe a BMC or establish that hardware is reachable.
 - `EnsureBinary` searches PATH and standard directories for the default `ipmitool`. Only an absent default executable on Linux triggers apt installation. Invalid custom paths, permission errors, or unsafe relative PATH results must not trigger installation.
@@ -88,6 +88,6 @@ go build ./...
 
 ## Deployment constraints
 
-- Docker uses a Go build stage and Debian slim runtime with ipmitool preinstalled. Preserve UID/GID 10001, runtime-mounted configuration, and read-only secret mounts. The image listens on `0.0.0.0:8080`; its default config path is `/etc/ipmitool-microservice/config.yaml`.
+- Docker uses a Go build stage and Debian slim runtime with ipmitool preinstalled. Preserve UID/GID 10001, optional runtime-mounted configuration, and read-only secret mounts. The image listens on `0.0.0.0:8080`; its default config path is `/etc/ipmitool-microservice/config.yaml`. CLI, Air, Docker, and systemd must also start without that file when valid environment settings are supplied.
 - Systemd uses the `ipmitool-api` user, the same config path, and `/var/lib/ipmitool-microservice` for writable state and working directory. Preserve its privilege restrictions; ipmitool must be installed before starting the unit because automatic privileged installation is blocked there.
 - Keep certificate/config permissions compatible with the runtime user and persistent command files within the configured writable state directory. Update both deployment options when changing paths or startup requirements.

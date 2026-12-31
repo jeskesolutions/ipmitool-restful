@@ -35,28 +35,39 @@ func writeConfig(t *testing.T, content string) string {
 
 func TestLoadDefaults(t *testing.T) {
 	cleanEnvironment(t)
-	cfg, err := Load(writeConfig(t, `auth:
+	t.Chdir(t.TempDir())
+	t.Setenv("IPMI_API_AUTH_TOKEN", "api-secret")
+	for name, path := range map[string]string{
+		"file": writeConfig(t, `auth:
   token: api-secret
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
+`),
+		"implicit missing file": "",
+		"explicit missing file": "missing/config.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if cfg.Auth.Token != "api-secret" || cfg.Server.Address != "127.0.0.1:8080" {
-		t.Fatal("token or default address was not loaded")
-	}
+			if cfg.Auth.Token != "api-secret" || cfg.Server.Address != "127.0.0.1:8080" {
+				t.Fatal("token or default address was not loaded")
+			}
 
-	if cfg.IPMITool.Binary != "ipmitool" || cfg.IPMITool.Timeout != 30*time.Second || cfg.IPMITool.MaxOutputBytes != 1<<20 || cfg.IPMITool.MaxConcurrent != 4 {
-		t.Errorf("unexpected ipmitool defaults: %+v", cfg.IPMITool)
-	}
+			if cfg.IPMITool.Binary != "ipmitool" || cfg.IPMITool.Timeout != 30*time.Second || cfg.IPMITool.MaxOutputBytes != 1<<20 || cfg.IPMITool.MaxConcurrent != 4 {
+				t.Errorf("unexpected ipmitool defaults: %+v", cfg.IPMITool)
+			}
 
-	if cfg.Server.TLS.Enabled || len(cfg.Server.AllowedIPs) != 0 {
-		t.Fatal("TLS and the IP whitelist must be disabled by default")
+			if cfg.Server.TLS.Enabled || cfg.Server.TLS.CertFile != "" || cfg.Server.TLS.KeyFile != "" || len(cfg.Server.AllowedIPs) != 0 {
+				t.Fatal("TLS and the IP whitelist must be disabled by default")
+			}
+		})
 	}
 }
 
 func TestLoadEnvironmentOverrides(t *testing.T) {
 	cleanEnvironment(t)
+	t.Chdir(t.TempDir())
 	t.Setenv("IPMI_API_AUTH_TOKEN", "env-token")
 	t.Setenv("IPMI_API_SERVER_ADDRESS", "[::1]:9090")
 	t.Setenv("IPMI_API_IPMITOOL_BINARY", "/opt/ipmitool")
@@ -67,7 +78,8 @@ func TestLoadEnvironmentOverrides(t *testing.T) {
 	t.Setenv("IPMI_API_SERVER_TLS_CERT_FILE", "/etc/ipmi/server.pem")
 	t.Setenv("IPMI_API_SERVER_TLS_KEY_FILE", "/etc/ipmi/server.key")
 	t.Setenv("IPMI_API_SERVER_ALLOWED_IPS", "192.0.2.5, 2001:db8::/32")
-	cfg, err := Load(writeConfig(t, `auth:
+	for name, path := range map[string]string{
+		"file": writeConfig(t, `auth:
   token: file-token
 server:
   address: 127.0.0.1:8081
@@ -76,17 +88,24 @@ ipmitool:
   timeout: 1s
   max_output_bytes: 4096
   max_concurrent: 1
-`))
-	if err != nil {
-		t.Fatal(err)
-	}
+`),
+		"implicit missing file": "",
+		"explicit missing file": "missing/config.yaml",
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if cfg.Auth.Token != "env-token" || cfg.Server.Address != "[::1]:9090" || cfg.IPMITool.Binary != "/opt/ipmitool" || cfg.IPMITool.Timeout != 2*time.Minute || cfg.IPMITool.MaxOutputBytes != 8192 || cfg.IPMITool.MaxConcurrent != 2 {
-		t.Fatal("environment values did not override file configuration")
-	}
+			if cfg.Auth.Token != "env-token" || cfg.Server.Address != "[::1]:9090" || cfg.IPMITool.Binary != "/opt/ipmitool" || cfg.IPMITool.Timeout != 2*time.Minute || cfg.IPMITool.MaxOutputBytes != 8192 || cfg.IPMITool.MaxConcurrent != 2 {
+				t.Fatal("environment values were not loaded")
+			}
 
-	if !cfg.Server.TLS.Enabled || cfg.Server.TLS.CertFile != "/etc/ipmi/server.pem" || cfg.Server.TLS.KeyFile != "/etc/ipmi/server.key" || strings.Join(cfg.Server.AllowedIPs, ",") != "192.0.2.5,2001:db8::/32" {
-		t.Fatal("TLS or IP whitelist environment values were not loaded")
+			if !cfg.Server.TLS.Enabled || cfg.Server.TLS.CertFile != "/etc/ipmi/server.pem" || cfg.Server.TLS.KeyFile != "/etc/ipmi/server.key" || strings.Join(cfg.Server.AllowedIPs, ",") != "192.0.2.5,2001:db8::/32" {
+				t.Fatal("TLS or IP whitelist environment values were not loaded")
+			}
+		})
 	}
 }
 
@@ -210,16 +229,29 @@ func TestLoadRejectsInvalidEnvironmentValues(t *testing.T) {
 		{"IPMI_API_SERVER_TLS_ENABLED", ""},
 		{"IPMI_API_IPMITOOL_MAX_CONCURRENT", "1.5"},
 		{"IPMI_API_IPMITOOL_MAX_CONCURRENT", "true"},
+		{"IPMI_API_IPMITOOL_MAX_CONCURRENT", "0"},
 		{"IPMI_API_IPMITOOL_MAX_OUTPUT_BYTES", ""},
+		{"IPMI_API_IPMITOOL_TIMEOUT", "invalid"},
+		{"IPMI_API_IPMITOOL_TIMEOUT", "0s"},
+		{"IPMI_API_SERVER_ADDRESS", "localhost"},
 		{"IPMI_API_SERVER_ALLOWED_IPS", "192.0.2.5,"},
 		{"IPMI_API_SERVER_ALLOWED_IPS", "localhost"},
 	} {
 		t.Run(tc.key+"/"+tc.value, func(t *testing.T) {
 			cleanEnvironment(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("IPMI_API_AUTH_TOKEN", "env-token")
 			t.Setenv(tc.key, tc.value)
-			_, err := Load(writeConfig(t, "auth:\n  token: api-secret\n"))
-			if err == nil {
-				t.Fatal("invalid environment value was accepted")
+			for name, path := range map[string]string{
+				"file":                  writeConfig(t, "auth:\n  token: api-secret\n"),
+				"implicit missing file": "",
+				"explicit missing file": "missing/config.yaml",
+			} {
+				t.Run(name, func(t *testing.T) {
+					if _, err := Load(path); err == nil {
+						t.Fatal("invalid environment value was accepted")
+					}
+				})
 			}
 		})
 	}
@@ -250,8 +282,17 @@ server:
 func TestLoadConfigDiscoveryAndMissingFiles(t *testing.T) {
 	cleanEnvironment(t)
 	t.Chdir(t.TempDir())
-	if _, err := Load(""); err == nil || !strings.Contains(err.Error(), "auth.token") {
-		t.Fatalf("absent implicit configuration should fail required validation: %v", err)
+	for _, path := range []string{"", "does-not-exist.yaml"} {
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "auth.token") {
+			t.Fatalf("missing configuration with absent token must fail validation: %v", err)
+		}
+	}
+
+	t.Setenv("IPMI_API_AUTH_TOKEN", "")
+	for _, path := range []string{"", "does-not-exist.yaml"} {
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "auth.token") {
+			t.Fatalf("missing configuration with empty token must fail validation: %v", err)
+		}
 	}
 
 	t.Setenv("IPMI_API_AUTH_TOKEN", "env-token")
@@ -264,8 +305,8 @@ func TestLoadConfigDiscoveryAndMissingFiles(t *testing.T) {
 		t.Fatal("environment token or default address was not loaded")
 	}
 
-	if _, err := Load("does-not-exist.yaml"); err == nil || !strings.Contains(err.Error(), "configuration file") {
-		t.Fatalf("missing explicit configuration should fail file loading: %v", err)
+	if _, err := Load("does-not-exist.yaml"); err != nil {
+		t.Fatalf("environment token should allow a missing explicit configuration: %v", err)
 	}
 
 	if err := os.WriteFile("config.yaml", []byte("server:\n  address: 127.0.0.1:9090\n"), 0600); err != nil {
@@ -279,6 +320,42 @@ func TestLoadConfigDiscoveryAndMissingFiles(t *testing.T) {
 
 	if cfg.Server.Address != "127.0.0.1:9090" {
 		t.Fatal("configuration from the current directory was not loaded")
+	}
+}
+
+func TestLoadDoesNotIgnoreInvalidExistingFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		content   string
+		directory bool
+	}{
+		{name: "malformed YAML", content: "auth: ["},
+		{name: "invalid type", content: "server:\n  address: true\n"},
+		{name: "null value", content: "auth:\n  token: null\n"},
+		{name: "unknown field", content: "unexpected: true\n"},
+		{name: "unreadable file", directory: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cleanEnvironment(t)
+			t.Chdir(t.TempDir())
+			t.Setenv("IPMI_API_AUTH_TOKEN", "env-token")
+			t.Setenv("IPMI_API_SERVER_ADDRESS", "127.0.0.1:9090")
+			if tc.directory {
+				if err := os.Mkdir("config.yaml", 0700); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile("config.yaml", []byte(tc.content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			for _, path := range []string{"", "config.yaml"} {
+				if _, err := Load(path); err == nil {
+					t.Fatal("invalid existing configuration was ignored despite valid environment values")
+				}
+			}
+		})
 	}
 }
 
